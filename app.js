@@ -4,6 +4,7 @@ const TOTAL_POINTS = GRID_SIZE * GRID_SIZE;
 const HUMAN_COLOR = "black";
 const AI_COLOR = "white";
 const PEER_SERVER_PATH = "/peerjs";
+const ROOM_JOIN_TIMEOUT_MS = 30000;
 
 const dom = {
   menuPanel: document.getElementById("menuPanel"),
@@ -100,6 +101,10 @@ function createRoomState() {
     retainUntil: 0,
     lastLeaveNotice: "",
   };
+}
+
+function logRoomDebug(event, details = {}) {
+  console.info(`[room] ${event}`, details);
 }
 
 function getPeerClientOptions() {
@@ -1351,6 +1356,7 @@ function createHostRoomWithRetry(attempt) {
   const roomCode = generateRoomCode();
   const hostId = `yibangyifang-${roomCode}`;
   const hostPeer = createPeerInstance(hostId);
+  logRoomDebug("host-create-start", { roomCode, attempt, hostId });
 
   game.room.peer = hostPeer;
   game.room.createdCode = roomCode;
@@ -1359,6 +1365,7 @@ function createHostRoomWithRetry(attempt) {
   game.statusText = `正在创建房间 ${roomCode}...`;
 
   hostPeer.on("open", () => {
+    logRoomDebug("host-create-open", { roomCode, hostId });
     game.room.role = "host";
     game.room.localColor = "black";
     game.room.connected = false;
@@ -1369,6 +1376,7 @@ function createHostRoomWithRetry(attempt) {
   });
 
   hostPeer.on("error", (error) => {
+    logRoomDebug("host-create-error", { roomCode, hostId, type: error.type || "unknown" });
     if (error.type === "unavailable-id" && attempt < 5) {
       hostPeer.destroy();
       createHostRoomWithRetry(attempt + 1);
@@ -1380,9 +1388,11 @@ function createHostRoomWithRetry(attempt) {
   });
 
   hostPeer.on("connection", (conn) => {
+    logRoomDebug("host-connection-received", { roomCode });
     clearRetainTimer();
     game.room.conn = conn;
     conn.on("open", () => {
+      logRoomDebug("host-connection-open", { roomCode });
       game.room.connected = true;
       game.room.localColor = "black";
       game.room.statusText = `房间 ${roomCode} 已连接，你执黑棋。`;
@@ -1412,18 +1422,21 @@ function joinRoom() {
   resetGameState("room");
 
   const peer = createPeerInstance();
+  logRoomDebug("guest-join-start", { roomCode, timeoutMs: ROOM_JOIN_TIMEOUT_MS });
   game.room.peer = peer;
   game.room.role = "guest";
   game.room.localColor = "white";
   game.room.roomCode = roomCode;
-  game.room.statusText = `正在尝试加入房间 ${roomCode}...`;
-  game.statusText = `正在尝试加入房间 ${roomCode}...`;
+  game.room.statusText = `正在尝试加入房间 ${roomCode}，最多等待 ${Math.round(ROOM_JOIN_TIMEOUT_MS / 1000)} 秒...`;
+  game.statusText = `正在尝试加入房间 ${roomCode}，最多等待 ${Math.round(ROOM_JOIN_TIMEOUT_MS / 1000)} 秒...`;
 
   peer.on("open", () => {
+    logRoomDebug("guest-peer-open", { roomCode });
     const conn = peer.connect(`yibangyifang-${roomCode}`, { reliable: true });
     game.room.conn = conn;
 
     conn.on("open", () => {
+      logRoomDebug("guest-connection-open", { roomCode });
       clearJoinTimeout();
       clearRetainTimer();
       game.room.connected = true;
@@ -1435,18 +1448,21 @@ function joinRoom() {
     });
 
     conn.on("error", (error) => {
+      logRoomDebug("guest-connection-error", { roomCode, type: error.type || "unknown" });
       clearJoinTimeout();
       handleMissingRoom(roomCode, error);
     });
 
     game.room.joinTimeoutId = window.setTimeout(() => {
       if (!game.room.connected) {
-        handleMissingRoom(roomCode);
+        logRoomDebug("guest-join-timeout", { roomCode, timeoutMs: ROOM_JOIN_TIMEOUT_MS });
+        handleMissingRoom(roomCode, { type: "join-timeout" });
       }
-    }, 5000);
+    }, ROOM_JOIN_TIMEOUT_MS);
   });
 
   peer.on("error", (error) => {
+    logRoomDebug("guest-peer-error", { roomCode, type: error.type || "unknown" });
     clearJoinTimeout();
     handleMissingRoom(roomCode, error);
   });
@@ -1455,10 +1471,22 @@ function joinRoom() {
 }
 
 function handleMissingRoom(roomCode, error) {
-  const isMissing = !error || error.type === "peer-unavailable";
+  const errorType = error && error.type ? error.type : "unknown";
+  const isMissing = errorType === "peer-unavailable";
+  const isTimeout = errorType === "join-timeout";
+  logRoomDebug("guest-join-failed", { roomCode, type: errorType });
   game.room.connected = false;
-  game.room.statusText = isMissing ? `无房间号：${roomCode}` : "加入房间失败，请稍后重试。";
-  game.statusText = isMissing ? `无房间号：${roomCode}` : `加入房间失败：${error.type || "未知错误"}`;
+  dom.joinRoomCodeInput.value = roomCode || "";
+  game.room.statusText = isMissing
+    ? `未找到房间 ${roomCode}。请确认房间号无误，或让房主重新创建后再试。`
+    : isTimeout
+      ? `连接房间 ${roomCode} 超时。跨地区网络可能较慢，请重试。`
+      : "加入房间失败，请稍后重试。";
+  game.statusText = isMissing
+    ? `未找到房间 ${roomCode}。`
+    : isTimeout
+      ? `连接房间 ${roomCode} 超时，请重试。`
+      : `加入房间失败：${errorType}`;
   showRoomEntryView(game.room.statusText);
   render();
 }
