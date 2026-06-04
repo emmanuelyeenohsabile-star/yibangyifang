@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>一棒一方</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">网页小游戏</p>
+        <h1>一棒一方</h1>
+        <p class="subtitle">铺满棋盘、自动吃棋、走棋成方成棒、实时回合与统计。</p>
+      </div>
+      <button id="backToMenuBtn" class="ghost-btn hidden" type="button">返回模式选择</button>
+    </header>
+
+    <main class="layout">
+      <section id="menuPanel" class="menu-panel">
+        <div class="menu-banner">
+          <div class="menu-avatar">一棒</div>
+          <div>
+            <h2>选择游戏模式</h2>
+            <p>参考轻社交棋类游戏首页，先选模式，再进入对应对局。</p>
+          </div>
+        </div>
+
+        <button class="mode-card mode-btn" data-mode="local" type="button">
+          <div class="mode-icon amber"></div>
+          <div>
+            <span>双人模式</span>
+            <small>无需联网也能对战</small>
+          </div>
+        </button>
+
+        <button class="mode-card mode-btn" data-mode="room" type="button">
+          <div class="mode-icon sky"></div>
+          <div>
+            <span>私人房间</span>
+            <small>创建或加入房间，在不同设备继续对局</small>
+          </div>
+        </button>
+
+        <button class="mode-card mode-btn" data-mode="ai" type="button">
+          <div class="mode-icon earth"></div>
+          <div>
+            <span>人机对战</span>
+            <small>单人练习规则与节奏</small>
+          </div>
+        </button>
+      </section>
+
+      <section id="roomEntryPanel" class="room-entry-panel hidden">
+        <div class="room-entry-hero panel">
+          <div>
+            <p class="eyebrow">私人房间</p>
+            <h2>先创建房间或加入房间</h2>
+            <p class="hint">进入棋盘后不再显示房间创建/加入控件，避免干扰对局。</p>
+          </div>
+          <p id="roomEntryStatus" class="status-text">请选择创建房间或加入房间。</p>
+        </div>
+
+        <div class="room-entry-grid">
+          <div class="room-entry-card panel">
+            <h3>创建房间</h3>
+            <p class="hint">自动生成房间号，对手输入相同房间号即可重连或加入。</p>
+            <button id="createRoomBtn" class="control-btn" type="button">创建房间</button>
+            <p class="room-code-label">当前房间号</p>
+            <div id="createdRoomCode" class="room-code">未创建</div>
+          </div>
+
+          <div class="room-entry-card panel">
+            <h3>加入房间</h3>
+            <p class="hint">房主离开后，房间会保留 3 分钟，期间输入相同房间号可继续对局。</p>
+            <label class="field">
+              <span>输入房间号</span>
+              <input id="joinRoomCodeInput" type="text" maxlength="24" placeholder="例如 582731">
+            </label>
+            <button id="joinRoomBtn" class="control-btn" type="button">加入房间</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="gamePanel" class="game-panel hidden">
+        <div class="game-stage">
+          <div class="seat-row">
+            <div class="seat-card black-seat">
+              <span class="seat-dot black"></span>
+              <strong>黑棋</strong>
+              <small>先手</small>
+            </div>
+            <div class="seat-card white-seat">
+              <span class="seat-dot white"></span>
+              <strong>白棋</strong>
+              <small>后手</small>
+            </div>
+          </div>
+
+          <div id="boardPhaseBanner" class="board-phase-banner">当前阶段：等待开始</div>
+
+          <div class="board-frame">
+            <div id="board" class="board" aria-label="一棒一方棋盘"></div>
+          </div>
+
+          <div class="board-meta panel">
+            <div class="board-meta-row">
+              <div id="modeBadge" class="badge">未开始</div>
+              <div id="phaseBadge" class="meta-chip">当前阶段：等待开始</div>
+              <div id="turnBadge" class="meta-chip">当前回合：暂无</div>
+            </div>
+            <p id="phaseText" class="phase-text">请选择模式开始。</p>
+            <p id="statusText" class="status-text">等待开始。</p>
+            <p id="roomStatus" class="hint hidden">未连接。</p>
+          </div>
+
+          <div class="stats-dock panel">
+            <div class="stats-header">
+              <h2>实时统计</h2>
+              <p class="hint">回合、方棒、待吃棋都放在棋盘下方，走棋时不用移开视线。</p>
+            </div>
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>阵营</th>
+                  <th>方</th>
+                  <th>棒</th>
+                  <th>当前权重</th>
+                  <th>待吃棋</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>黑棋</td>
+                  <td id="blackSquares">0</td>
+                  <td id="blackBars">0</td>
+                  <td id="blackWeight">0</td>
+                  <td id="blackPending">0</td>
+                </tr>
+                <tr>
+                  <td>白棋</td>
+                  <td id="whiteSquares">0</td>
+                  <td id="whiteBars">0</td>
+                  <td id="whiteWeight">0</td>
+                  <td id="whitePending">0</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="action-dock">
+            <button id="undoBlackBtn" class="control-btn" type="button">黑方悔棋（2）</button>
+            <button id="undoWhiteBtn" class="control-btn" type="button">白方悔棋（2）</button>
+            <button id="roomLeaveBtn" class="ghost-btn hidden" type="button">离开房间</button>
+          </div>
+
+          <div class="rule-strip panel">
+            <p class="hint">
+              规则摘要：首次铺满后若双方无方和棒会触发骰子；走棋阶段新方需满足 3 新 1 旧，新棒需满足 5 新 1 旧。
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="./vendor/peerjs.min.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

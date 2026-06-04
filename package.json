@@ -1,0 +1,17 @@
+{
+  "name": "yibangyifang",
+  "version": "1.0.0",
+  "private": true,
+  "description": "一棒一方网页游戏稳定部署版",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "postinstall": "node scripts/sync-peer-client.js"
+  },
+  "dependencies": {
+    "compression": "^1.8.1",
+    "express": "^5.2.1",
+    "peer": "^1.0.2",
+    "peerjs": "^1.5.5"
+  }
+}
