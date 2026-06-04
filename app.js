@@ -3,7 +3,7 @@ const CELL_COUNT = 10;
 const TOTAL_POINTS = GRID_SIZE * GRID_SIZE;
 const HUMAN_COLOR = "black";
 const AI_COLOR = "white";
-const ROOM_API_BASE = "/api/rooms";
+const PEER_SERVER_PATH = "/peerjs";
 const ROOM_JOIN_TIMEOUT_MS = 30000;
 
 const dom = {
@@ -100,9 +100,6 @@ function createRoomState() {
     retainTimerId: null,
     retainUntil: 0,
     lastLeaveNotice: "",
-    eventSource: null,
-    transportReady: false,
-    clientId: getRoomClientId(),
   };
 }
 
@@ -110,187 +107,30 @@ function logRoomDebug(event, details = {}) {
   console.info(`[room] ${event}`, details);
 }
 
-function getRoomClientId() {
-  const storageKey = "yibangyifang-room-client-id";
-  const fallbackId = `room-client-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  try {
-    const existing = window.localStorage.getItem(storageKey);
-    if (existing) return existing;
-    const created = window.crypto && typeof window.crypto.randomUUID === "function"
-      ? window.crypto.randomUUID()
-      : fallbackId;
-    window.localStorage.setItem(storageKey, created);
-    return created;
-  } catch (error) {
-    console.warn("[room] failed to access localStorage for client id", error);
-    return fallbackId;
+function getPeerClientOptions() {
+  const runtimeConfig = window.__GAME_CONFIG__ || {};
+  if (runtimeConfig.forcePublicPeer || window.location.protocol === "file:") {
+    return { debug: 0 };
   }
+
+  const secure = window.location.protocol === "https:";
+  const configuredPort = Number(runtimeConfig.peerPort);
+  return {
+    debug: 0,
+    host: runtimeConfig.peerHost || window.location.hostname,
+    port: Number.isFinite(configuredPort) && configuredPort > 0
+      ? configuredPort
+      : (window.location.port ? Number(window.location.port) : (secure ? 443 : 80)),
+    path: runtimeConfig.peerPath || PEER_SERVER_PATH,
+    secure,
+  };
 }
 
-async function postRoomRequest(path, payload) {
-  const response = await fetch(`${ROOM_API_BASE}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(data.error || `room-request-failed-${response.status}`);
-    error.type = data.type || "room-request-failed";
-    throw error;
-  }
-  return data;
-}
-
-function closeRoomTransport() {
-  if (game.room.eventSource) {
-    game.room.eventSource.close();
-  }
-  game.room.eventSource = null;
-  game.room.transportReady = false;
-  game.room.peer = null;
-}
-
-function handleRoomServerEvent(event) {
-  if (!event || typeof event !== "object") return;
-
-  if (event.type === "peer-joined") {
-    clearRetainTimer();
-    if (game.room.role === "host" && game.room.roomCode === event.roomCode) {
-      logRoomDebug("host-peer-joined", { roomCode: event.roomCode });
-      game.room.connected = true;
-      game.room.localColor = "black";
-      game.room.statusText = `房间 ${event.roomCode} 已连接，你执黑棋。`;
-      game.statusText = "对手已加入，黑棋先手。";
-      showGameView();
-      broadcastRoomState();
-      render();
-    }
-    return;
-  }
-
-  if (event.type === "room-message") {
-    applyRoomIncomingMessage(event.message);
-    return;
-  }
-
-  if (event.type === "peer-left") {
-    handleRoomPeerLeft(event);
-  }
-}
-
-function applyRoomIncomingMessage(message) {
-  if (!message || typeof message !== "object") return;
-  if (message.type === "state") {
-    loadSnapshot(message.snapshot);
-    game.mode = "room";
-    render();
-    return;
-  }
-  if (message.type === "action" && game.room.role === "host") {
-    applyAction(message.payload, { broadcast: true });
-    return;
-  }
-  if (message.type === "notice") {
-    game.room.lastLeaveNotice = message.message;
-    game.room.statusText = message.message;
-    game.statusText = message.message;
-    if (game.room.role === "guest") {
-      dom.joinRoomCodeInput.value = game.room.roomCode || "";
-      showRoomEntryView(message.message);
-    }
-    render();
-  }
-}
-
-function handleRoomPeerLeft(event) {
-  clearJoinTimeout();
-  game.room.connected = false;
-  if (game.room.role === "host") {
-    const notice = game.room.lastLeaveNotice || `对方已离开房间，房间 ${game.room.roomCode} 将保留 3 分钟。`;
-    game.room.statusText = notice;
-    game.statusText = notice;
-    startRoomRetainCountdown();
-  } else {
-    const notice = game.room.lastLeaveNotice || `房间 ${game.room.roomCode} 已断开，可在 3 分钟内重新加入继续对局。`;
-    game.room.statusText = notice;
-    game.statusText = notice;
-    dom.joinRoomCodeInput.value = game.room.roomCode || "";
-    showRoomEntryView(notice);
-  }
-  game.room.lastLeaveNotice = "";
-  render();
-}
-
-async function ensureRoomTransport() {
-  if (
-    game.room.transportReady &&
-    game.room.eventSource &&
-    game.room.eventSource.readyState !== EventSource.CLOSED
-  ) {
-    return;
-  }
-
-  closeRoomTransport();
-  game.room.clientId = game.room.clientId || getRoomClientId();
-
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    const source = new EventSource(
-      `${ROOM_API_BASE}/events?clientId=${encodeURIComponent(game.room.clientId)}`
-    );
-
-    source.onopen = () => {
-      game.room.eventSource = source;
-      game.room.peer = source;
-      game.room.transportReady = true;
-      logRoomDebug("transport-open", { clientId: game.room.clientId });
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
-    };
-
-    source.onmessage = (messageEvent) => {
-      try {
-        handleRoomServerEvent(JSON.parse(messageEvent.data));
-      } catch (error) {
-        console.error("[room] failed to parse server event", error);
-      }
-    };
-
-    source.onerror = () => {
-      game.room.transportReady = false;
-      if (!settled) {
-        settled = true;
-        const error = new Error("room-transport-error");
-        error.type = "transport-error";
-        reject(error);
-      }
-    };
-  });
-}
-
-function abandonRoomOnServer() {
-  if (!game.room.roomCode || !game.room.clientId) return;
-  postRoomRequest("/disconnect", {
-    roomCode: game.room.roomCode,
-    clientId: game.room.clientId,
-  }).catch((error) => {
-    logRoomDebug("disconnect-failed", {
-      roomCode: game.room.roomCode,
-      type: error.type || "unknown",
-    });
-  });
-}
-
-function leaveRoomOnServer(noticeMessage) {
-  if (!game.room.roomCode || !game.room.clientId) return Promise.resolve();
-  return postRoomRequest("/leave", {
-    roomCode: game.room.roomCode,
-    clientId: game.room.clientId,
-    noticeMessage,
-  });
+function createPeerInstance(id) {
+  const options = getPeerClientOptions();
+  return typeof id === "string"
+    ? new window.Peer(id, options)
+    : new window.Peer(options);
 }
 
 function createPiece(color, id) {
@@ -1447,8 +1287,12 @@ function destroyRoomInfrastructure(options = {}) {
   const { keepMode = false, preserveEntryMessage = false } = options;
   clearJoinTimeout();
   clearRetainTimer();
-  abandonRoomOnServer();
-  closeRoomTransport();
+  if (game.room.conn) {
+    game.room.conn.close();
+  }
+  if (game.room.peer) {
+    game.room.peer.destroy();
+  }
   const previousStatus = preserveEntryMessage ? game.room.statusText : "未连接。";
   game.room = createRoomState();
   if (preserveEntryMessage) {
@@ -1467,14 +1311,15 @@ function leaveCurrentRoomSession() {
   if (game.mode !== "room") return;
 
   const roomCode = game.room.roomCode;
-  const leaveNotice = `对方已离开房间，房间 ${roomCode} 将保留 3 分钟，可重新输入房间号继续对局。`;
   if (game.room.connected) {
-    leaveRoomOnServer(leaveNotice).catch((error) => {
-      logRoomDebug("leave-room-failed", { roomCode, type: error.type || "unknown" });
-    });
+    sendRoomNotice(`对方已离开房间，房间 ${roomCode} 将保留 3 分钟，可重新输入房间号继续对局。`);
   }
 
   if (game.room.role === "host") {
+    if (game.room.conn) {
+      game.room.conn.close();
+      game.room.conn = null;
+    }
     game.room.connected = false;
     game.room.statusText = `房间 ${roomCode} 已保留 3 分钟，可等待对方重连。`;
     game.statusText = `你已离开棋盘，房间 ${roomCode} 保留 3 分钟。`;
@@ -1495,104 +1340,134 @@ function leaveCurrentRoomSession() {
 }
 
 function createRoom() {
-  destroyRoomInfrastructure({ keepMode: true });
-  resetGameState("room");
-  createHostRoomWithRetry(0);
-  render();
-}
-
-async function createHostRoomWithRetry(attempt) {
-  const roomCode = generateRoomCode();
-  const hostId = `yibangyifang-${roomCode}`;
-  logRoomDebug("host-create-start", { roomCode, attempt, hostId });
-  game.room.createdCode = roomCode;
-  game.room.roomCode = roomCode;
-  game.room.statusText = `正在创建房间 ${roomCode}...`;
-  game.statusText = `正在创建房间 ${roomCode}...`;
-  render();
-
-  try {
-    await ensureRoomTransport();
-    await postRoomRequest("/create", {
-      roomCode,
-      clientId: game.room.clientId,
-    });
-    logRoomDebug("host-create-open", { roomCode, hostId });
-    game.room.role = "host";
-    game.room.localColor = "black";
-    game.room.connected = false;
-    game.room.createdCode = roomCode;
-    game.room.roomCode = roomCode;
-    game.room.statusText = `已创建房间号 ${roomCode}，等待白棋加入。`;
-    game.statusText = `你已成为房主，房间号 ${roomCode}，等待对手加入。`;
-    dom.joinRoomCodeInput.value = roomCode;
-    render();
-  } catch (error) {
-    logRoomDebug("host-create-error", { roomCode, hostId, type: error.type || "unknown" });
-    if (error.type === "room-code-taken" && attempt < 5) {
-      createHostRoomWithRetry(attempt + 1);
-      return;
-    }
-    game.room.statusText = "创建房间失败，请稍后重试。";
-    game.statusText = `创建房间失败：${error.type || "未知错误"}`;
-    render();
-  }
-}
-
-async function joinRoom() {
-  const roomCode = dom.joinRoomCodeInput.value.trim();
-  if (!roomCode) {
-    game.statusText = "请输入房间号后再加入房间。";
+  if (!window.Peer) {
+    game.statusText = "当前浏览器未成功加载联机组件，请稍后刷新重试。";
     render();
     return;
   }
 
   destroyRoomInfrastructure({ keepMode: true });
   resetGameState("room");
+  createHostRoomWithRetry(0);
+  render();
+}
+
+function createHostRoomWithRetry(attempt) {
+  const roomCode = generateRoomCode();
+  const hostId = `yibangyifang-${roomCode}`;
+  const hostPeer = createPeerInstance(hostId);
+  logRoomDebug("host-create-start", { roomCode, attempt, hostId });
+
+  game.room.peer = hostPeer;
+  game.room.createdCode = roomCode;
+  game.room.roomCode = roomCode;
+  game.room.statusText = `正在创建房间 ${roomCode}...`;
+  game.statusText = `正在创建房间 ${roomCode}...`;
+
+  hostPeer.on("open", () => {
+    logRoomDebug("host-create-open", { roomCode, hostId });
+    game.room.role = "host";
+    game.room.localColor = "black";
+    game.room.connected = false;
+    game.room.statusText = `已创建房间号 ${roomCode}，等待白棋加入。`;
+    game.statusText = `你已成为房主，房间号 ${roomCode}，等待对手加入。`;
+    dom.joinRoomCodeInput.value = roomCode;
+    render();
+  });
+
+  hostPeer.on("error", (error) => {
+    logRoomDebug("host-create-error", { roomCode, hostId, type: error.type || "unknown" });
+    if (error.type === "unavailable-id" && attempt < 5) {
+      hostPeer.destroy();
+      createHostRoomWithRetry(attempt + 1);
+      return;
+    }
+    game.room.statusText = "创建房间失败，请稍后重试。";
+    game.statusText = `创建房间失败：${error.type || "未知错误"}`;
+    render();
+  });
+
+  hostPeer.on("connection", (conn) => {
+    logRoomDebug("host-connection-received", { roomCode });
+    clearRetainTimer();
+    game.room.conn = conn;
+    conn.on("open", () => {
+      logRoomDebug("host-connection-open", { roomCode });
+      game.room.connected = true;
+      game.room.localColor = "black";
+      game.room.statusText = `房间 ${roomCode} 已连接，你执黑棋。`;
+      game.statusText = "对手已加入，黑棋先手。";
+      setupRoomConnection(conn, "host");
+      showGameView();
+      broadcastRoomState();
+      render();
+    });
+  });
+}
+
+function joinRoom() {
+  const roomCode = dom.joinRoomCodeInput.value.trim();
+  if (!roomCode) {
+    game.statusText = "请输入房间号后再加入房间。";
+    render();
+    return;
+  }
+  if (!window.Peer) {
+    game.statusText = "当前浏览器未成功加载联机组件，请稍后刷新重试。";
+    render();
+    return;
+  }
+
+  destroyRoomInfrastructure({ keepMode: true });
+  resetGameState("room");
+
+  const peer = createPeerInstance();
   logRoomDebug("guest-join-start", { roomCode, timeoutMs: ROOM_JOIN_TIMEOUT_MS });
+  game.room.peer = peer;
   game.room.role = "guest";
   game.room.localColor = "white";
   game.room.roomCode = roomCode;
   game.room.statusText = `正在尝试加入房间 ${roomCode}，最多等待 ${Math.round(ROOM_JOIN_TIMEOUT_MS / 1000)} 秒...`;
   game.statusText = `正在尝试加入房间 ${roomCode}，最多等待 ${Math.round(ROOM_JOIN_TIMEOUT_MS / 1000)} 秒...`;
-  render();
 
-  game.room.joinTimeoutId = window.setTimeout(() => {
-    if (!game.room.connected) {
-      logRoomDebug("guest-join-timeout", { roomCode, timeoutMs: ROOM_JOIN_TIMEOUT_MS });
-      handleMissingRoom(roomCode, { type: "join-timeout" });
-    }
-  }, ROOM_JOIN_TIMEOUT_MS);
-
-  try {
-    await ensureRoomTransport();
+  peer.on("open", () => {
     logRoomDebug("guest-peer-open", { roomCode });
-    const response = await postRoomRequest("/join", {
-      roomCode,
-      clientId: game.room.clientId,
+    const conn = peer.connect(`yibangyifang-${roomCode}`, { reliable: true });
+    game.room.conn = conn;
+
+    conn.on("open", () => {
+      logRoomDebug("guest-connection-open", { roomCode });
+      clearJoinTimeout();
+      clearRetainTimer();
+      game.room.connected = true;
+      game.room.statusText = `已加入房间 ${roomCode}，你执白棋。`;
+      game.statusText = `已加入房间 ${roomCode}，等待黑棋行动。`;
+      setupRoomConnection(conn, "guest");
+      showGameView();
+      render();
     });
-    logRoomDebug("guest-connection-open", { roomCode });
-    clearJoinTimeout();
-    clearRetainTimer();
-    game.room.connected = true;
-    game.room.role = "guest";
-    game.room.localColor = "white";
-    game.room.roomCode = roomCode;
-    game.room.statusText = `已加入房间 ${roomCode}，你执白棋。`;
-    game.statusText = response.lastSnapshot
-      ? `已加入房间 ${roomCode}，等待黑棋行动。`
-      : `已加入房间 ${roomCode}，正在同步棋盘...`;
-    showGameView();
-    if (response.lastSnapshot) {
-      loadSnapshot(response.lastSnapshot);
-      game.mode = "room";
-    }
-    render();
-  } catch (error) {
+
+    conn.on("error", (error) => {
+      logRoomDebug("guest-connection-error", { roomCode, type: error.type || "unknown" });
+      clearJoinTimeout();
+      handleMissingRoom(roomCode, error);
+    });
+
+    game.room.joinTimeoutId = window.setTimeout(() => {
+      if (!game.room.connected) {
+        logRoomDebug("guest-join-timeout", { roomCode, timeoutMs: ROOM_JOIN_TIMEOUT_MS });
+        handleMissingRoom(roomCode, { type: "join-timeout" });
+      }
+    }, ROOM_JOIN_TIMEOUT_MS);
+  });
+
+  peer.on("error", (error) => {
     logRoomDebug("guest-peer-error", { roomCode, type: error.type || "unknown" });
     clearJoinTimeout();
     handleMissingRoom(roomCode, error);
-  }
+  });
+
+  render();
 }
 
 function handleMissingRoom(roomCode, error) {
@@ -1616,19 +1491,56 @@ function handleMissingRoom(roomCode, error) {
   render();
 }
 
-function sendRoomMessage(message) {
-  if (!game.room.roomCode || !game.room.clientId || !game.room.transportReady) return;
-  postRoomRequest("/message", {
-    roomCode: game.room.roomCode,
-    clientId: game.room.clientId,
-    message,
-  }).catch((error) => {
-    logRoomDebug("send-message-failed", {
-      roomCode: game.room.roomCode,
-      type: error.type || "unknown",
-      messageType: message.type || "unknown",
-    });
+function setupRoomConnection(conn, role) {
+  game.room.role = role;
+
+  conn.on("data", (message) => {
+    if (!message || typeof message !== "object") return;
+    if (message.type === "state") {
+      loadSnapshot(message.snapshot);
+      game.mode = "room";
+      render();
+      return;
+    }
+    if (message.type === "action" && role === "host") {
+      applyAction(message.payload, { broadcast: true });
+      return;
+    }
+    if (message.type === "notice") {
+      game.room.lastLeaveNotice = message.message;
+      game.room.statusText = message.message;
+      game.statusText = message.message;
+      if (role === "guest") {
+        dom.joinRoomCodeInput.value = game.room.roomCode || "";
+        showRoomEntryView(message.message);
+      }
+      render();
+    }
   });
+
+  conn.on("close", () => {
+    clearJoinTimeout();
+    game.room.connected = false;
+    if (role === "host") {
+      const notice = game.room.lastLeaveNotice || `对方已离开房间，房间 ${game.room.roomCode} 将保留 3 分钟。`;
+      game.room.statusText = notice;
+      game.statusText = notice;
+      startRoomRetainCountdown();
+    } else {
+      const notice = game.room.lastLeaveNotice || `房间 ${game.room.roomCode} 已断开，可在 3 分钟内重新加入继续对局。`;
+      game.room.statusText = notice;
+      game.statusText = notice;
+      dom.joinRoomCodeInput.value = game.room.roomCode || "";
+      showRoomEntryView(notice);
+    }
+    game.room.lastLeaveNotice = "";
+    render();
+  });
+}
+
+function sendRoomMessage(message) {
+  if (!game.room.conn || !game.room.connected) return;
+  game.room.conn.send(message);
 }
 
 function broadcastRoomState() {
